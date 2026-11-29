@@ -2447,9 +2447,71 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
             num_vouts: int = len(tx_obj.vout)
             ensure(num_vouts > 0, "Missing tx outputs")
             options["subtractFeeFromOutputs"] = list(range(num_vouts))
-        rv = self.rpc_wallet("fundrawtransaction", [tx.hex(), options])
-        tx_bytes: bytes = bytes.fromhex(rv["hex"])
-        return tx_bytes
+        # Coins that also exist unspent on a chain sharing this one's history are left out:
+        # a transaction spending them could be replayed there.  See sharedHistoryTwin.
+        for _ in range(20):
+            rv = self.rpc_wallet("fundrawtransaction", [tx.hex(), options])
+            tx_bytes: bytes = bytes.fromhex(rv["hex"])
+            twins = self.findSharedHistoryInputs(tx_bytes)
+            if len(twins) < 1:
+                return tx_bytes
+            if prevouts:
+                raise ValueError(
+                    "Inputs also exist unspent on a chain with shared history: "
+                    + ", ".join(f"{t['txid']}:{t['vout']}" for t in twins)
+                )
+            self.setSharedHistoryInputsAside(tx_bytes, twins, lock_unspents)
+        raise ValueError(
+            "Unable to fund from coins that exist on this chain only. "
+            "Coins that are also unspent on a chain with shared history must be moved there first."
+        )
+
+    def sharedHistoryTwin(self):
+        """The interface of a configured chain that shares this chain's history and accepts
+        this chain's signatures, or None.  Bitcoin's is XBT: a legacy signature made here is
+        valid there, so a transaction spending coins that predate the fork, and that have not
+        moved on XBT since, can be rebroadcast on XBT by anyone."""
+        if self._sc is None or self.coin_type() != Coins.BTC:
+            return None
+        try:
+            if not self._sc.isCoinActive(Coins.XBT):
+                return None
+            ci_twin = self._sc.ci(Coins.XBT)
+        except Exception:
+            return None
+        if ci_twin is None or ci_twin.useBackend():
+            return None
+        return ci_twin
+
+    def findSharedHistoryInputs(self, tx_bytes: bytes) -> list:
+        ci_twin = self.sharedHistoryTwin()
+        if ci_twin is None:
+            return []
+        twins = []
+        tx = self.loadTx(tx_bytes, allow_witness=False)
+        for txi in tx.vin:
+            txid_hex: str = i2h(txi.prevout.hash)
+            # A failed lookup must not pass for "not there".
+            if ci_twin.rpc("gettxout", [txid_hex, txi.prevout.n, True]) is not None:
+                twins.append({"txid": txid_hex, "vout": txi.prevout.n})
+        return twins
+
+    def setSharedHistoryInputsAside(
+        self, tx_bytes: bytes, twins: list, was_locked: bool
+    ) -> None:
+        self._log.warning(
+            f"Not funding from {len(twins)} {self.ticker()} output(s) that are also unspent on a chain with shared history."
+        )
+        if was_locked:
+            tx = self.loadTx(tx_bytes, allow_witness=False)
+            used = [
+                {"txid": i2h(txi.prevout.hash), "vout": txi.prevout.n} for txi in tx.vin
+            ]
+            keep = [u for u in used if u not in twins]
+            if keep:
+                self.rpc_wallet("lockunspent", [True, keep])
+        else:
+            self.rpc_wallet("lockunspent", [False, twins])
 
     def _fundTxElectrum(
         self,

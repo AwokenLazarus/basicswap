@@ -188,6 +188,7 @@ class TestXBT(BasicSwapTest):
 
     @classmethod
     def prepareExtraCoins(cls):
+        super(TestXBT, cls).prepareExtraCoins()
         ci0 = cls.swap_clients[0].ci(cls.test_coin)
         if not cls.restore_instance:
             for sc in cls.swap_clients:
@@ -209,7 +210,8 @@ class TestXBT(BasicSwapTest):
             ci0.rpc("generatetoaddress", [num_blocks, cls.xbt_addr])
         logging.info("XBT blocks: {}".format(ci0.rpc("getblockcount")))
 
-        fork = ci0.rpc("getdeploymentinfo")["deployments"].get("blake2b", {})
+        info = ci0.rpc("getdeploymentinfo")
+        fork = info.get("blake2b") or info.get("deployments", {}).get("blake2b", {})
         assert fork.get("active") is True, f"BLAKE2b fork is not active: {fork}"
 
     def test_007_hdwallet(self):
@@ -230,6 +232,20 @@ class TestXBT(BasicSwapTest):
 
     def test_31_btc_xbt_full_swap(self):
         self.do_test_01_full_swap(Coins.BTC, Coins.XBT)
+
+    def test_33_xbt_btc_leader_recovers(self):
+        self.prepare_balance(self.test_coin, 100.0, 1801, 1800)
+        self.do_test_02_leader_recover_a_lock_tx(Coins.XBT, Coins.BTC)
+
+    def test_34_btc_xbt_leader_recovers(self):
+        self.do_test_02_leader_recover_a_lock_tx(Coins.BTC, Coins.XBT)
+
+    def test_35_xbt_btc_follower_recovers(self):
+        self.prepare_balance(self.test_coin, 100.0, 1801, 1800)
+        self.do_test_03_follower_recover_a_lock_tx(Coins.XBT, Coins.BTC)
+
+    def test_36_btc_xbt_follower_recovers(self):
+        self.do_test_03_follower_recover_a_lock_tx(Coins.BTC, Coins.XBT)
 
     def test_32_swap_signatures_are_replay_protected(self):
         """Every signature in a swap transaction on XBT carries SIGHASH_ALL | SIGHASH_UNIFIED."""

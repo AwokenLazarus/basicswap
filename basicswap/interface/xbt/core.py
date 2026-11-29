@@ -18,6 +18,7 @@ from basicswap.interface.xbt.chainparams import params
 from basicswap.interface.prepare_util import (
     CoinPrepareModule,
     PrepareContext,
+    ensurePubkey,
 )
 
 XBT_VERSION = os.getenv("XBT_VERSION", "29.5.1.knots20260508")
@@ -86,6 +87,36 @@ class XBTPrepare(CoinPrepareModule):
         # xbtd -> bitcoind, xbt-cli -> bitcoin-cli
         knots_name: str = "bitcoin" + bin_name[len(self.name) :]
         return f"bitcoin-{self.version}{self.version_tag}/bin/{knots_name}"
+
+    def verifyCoreSignature(
+        self,
+        ctx: PrepareContext,
+        gpg,
+        release_path: str,
+        assert_path: str,
+        assert_sig_path: str,
+        signing_key_name: str,
+        extra_opts: dict,
+    ) -> None:
+        # SHA256SUMS.asc carries one signature per builder. The release is accepted when the
+        # named signer's is among the valid ones; the others' keys are not held here.
+        ensurePubkey(
+            gpg,
+            ctx,
+            signing_key_name,
+            self.signers,
+            self.getPubkeyFilename(signing_key_name),
+            self.getAllPubkeyUrls(ctx),
+        )
+        with open(assert_sig_path, "rb") as fp:
+            verified = gpg.verify_file(fp, assert_path)
+        for sig in verified.sig_info.values():
+            if (
+                sig.get("status") == "signature valid"
+                and sig.get("pubkey_fingerprint") in self.signers[signing_key_name]
+            ):
+                return
+        raise ValueError(f"No valid signature by {signing_key_name} on {assert_path}")
 
     def writeCoinConfig(
         self,
