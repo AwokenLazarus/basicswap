@@ -226,6 +226,15 @@ class TestXBT(BasicSwapTest):
         self.prepare_balance(self.test_coin, 100.0, 1801, 1800)
         self.do_test_01_full_swap(Coins.XMR, self.test_coin_from)
 
+    def test_04_a_follower_recover_b_lock_tx(self):
+        # The follower must lock coin B before the coin A lock expires.  With a fourth set of
+        # daemons on the host the stock 32 blocks pass first, so the lock is longer here.
+        if not self.has_segwit:
+            return
+        self.do_test_04_follower_recover_b_lock_tx(
+            self.test_coin_from, Coins.XMR, lock_value=96
+        )
+
     def test_30_xbt_btc_full_swap(self):
         self.prepare_balance(self.test_coin, 100.0, 1801, 1800)
         self.do_test_01_full_swap(Coins.XBT, Coins.BTC)
