@@ -26,6 +26,14 @@ from basicswap.util import (
     toBool,
 )
 from basicswap.bin.run import startDaemon
+from basicswap.protocols.xmr_swap_1 import XmrSwapInterface
+from basicswap.contrib.test_framework import segwit_addr
+from basicswap.contrib.test_framework.messages import (
+    COutPoint,
+    CTransaction,
+    CTxIn,
+    CTxOut,
+)
 from basicswap.contrib.rpcauth import generate_salt, password_to_hmac
 from tests.basicswap.util.common import (
     stopDaemons,
@@ -49,6 +57,12 @@ XBTD = os.getenv("XBTD", "xbtd" + cfg.bin_suffix)
 
 XBT_USE_DESCRIPTORS = toBool(os.getenv("XBT_USE_DESCRIPTORS", True))
 XBT_FORK_HEIGHT = int(os.getenv("XBT_FORK_HEIGHT", 150))
+
+# Swap service fee: 1% of the coin a completed swap pays out, to an address nobody in the
+# test holds, so what arrives there is the fee and nothing else.
+SERVICE_FEE_PPM = 10000
+SERVICE_FEE_MIN = 546
+SERVICE_FEE_ADDRESS = segwit_addr.encode_segwit_address("bcrt", 0, bytes([0x11] * 20))
 
 XBT_BASE_PORT = 9636
 XBT_BASE_RPC_PORT = 9646
@@ -169,6 +183,11 @@ class TestXBT(BasicSwapTest):
 
     @classmethod
     def addCoinSettings(cls, settings, datadir, node_id):
+        settings["swap_service_fee"] = {
+            "ppm": SERVICE_FEE_PPM,
+            "min_sats": SERVICE_FEE_MIN,
+            "dest": {"XBT": SERVICE_FEE_ADDRESS, "BTC": SERVICE_FEE_ADDRESS},
+        }
         settings["chainclients"]["xbt"] = {
             "connection_type": "rpc",
             "manage_daemon": False,
@@ -261,13 +280,6 @@ class TestXBT(BasicSwapTest):
         ci = self.swap_clients[0].ci(Coins.XBT)
         k = ci.getNewRandomKey()
         script = bytes.fromhex("51")
-        from basicswap.contrib.test_framework.messages import (
-            COutPoint,
-            CTransaction,
-            CTxIn,
-            CTxOut,
-        )
-
         tx = CTransaction()
         tx.nVersion = 2
         tx.vin.append(CTxIn(COutPoint(1, 0)))
@@ -279,6 +291,83 @@ class TestXBT(BasicSwapTest):
         assert ci.verifyTxSig(tx_bytes, sig, K, 0, script, 2000) is True
         assert ci.verifyTxSig(tx_bytes, sig[:-1] + b"\x01", K, 0, script, 2000) is False
         assert ci.verifyTxSig(tx_bytes, sig, K, 0, script, 2001) is False
+
+    def service_fee_outputs(self, coin) -> list:
+        ci = self.swap_clients[0].ci(coin)
+        rv = ci.rpc("scantxoutset", ["start", [f"addr({SERVICE_FEE_ADDRESS})"]])
+        return [ci.make_int(u["amount"]) for u in rv["unspents"]]
+
+    def test_40_service_fee_was_collected(self):
+        """Runs after the swaps above: each completed swap left one fee output on the chain
+        whose coin it paid out, and a refunded swap left none."""
+        for coin in (Coins.XBT, Coins.BTC):
+            fees = self.service_fee_outputs(coin)
+            logging.info(f"{coin.name} service fee outputs: {fees}")
+            assert len(fees) > 0, f"no service fee on {coin.name}"
+            # swaps here pay out 0.02 to 40 coin: 1% of that
+            assert all(20000 <= f <= 40000000 for f in fees), fees
+
+    def test_41_spend_without_the_service_fee_is_refused(self):
+        ci = self.swap_clients[0].ci(Coins.XBT)
+        kal, kaf = ci.getNewRandomKey(), ci.getNewRandomKey()
+        script = XmrSwapInterface().genScriptLockTxScript(
+            ci, ci.getPubkey(kal), ci.getPubkey(kaf)
+        )
+        locked: int = 50000000
+        funding = CTransaction()
+        funding.nVersion = ci.txVersion()
+        funding.vin.append(CTxIn(COutPoint(7, 0)))
+        funding.vout.append(CTxOut(locked, ci.getScriptDest(script)))
+        lock_tx = funding.serialize_without_witness()
+        pkh = bytes([0x22] * 20)
+        fee_rate: int = 1000
+
+        spend = ci.createSCLockSpendTx(lock_tx, script, pkh, fee_rate)
+        tx = ci.loadTx(spend)
+        assert len(tx.vout) == 2
+        assert tx.vout[1].nValue == locked * SERVICE_FEE_PPM // 1000000
+        assert tx.vout[1].scriptPubKey == ci.getDestForAddress(SERVICE_FEE_ADDRESS)
+        assert tx.vout[0].nValue < locked - tx.vout[1].nValue
+        assert ci.verifySCLockSpendTx(spend, lock_tx, script, pkh, fee_rate)
+
+        def refused(change) -> bool:
+            bad = ci.loadTx(spend)
+            change(bad)
+            try:
+                ci.verifySCLockSpendTx(
+                    bad.serialize_without_witness(), lock_tx, script, pkh, fee_rate
+                )
+            except Exception as e:
+                logging.info(f"refused: {e}")
+                return True
+            return False
+
+        def drop_fee(t):
+            t.vout[0].nValue += t.vout[1].nValue
+            del t.vout[1]
+
+        def short_fee(t):
+            t.vout[0].nValue += 1000
+            t.vout[1].nValue -= 1000
+
+        def other_dest(t):
+            t.vout[1].scriptPubKey = ci.getScriptForPubkeyHash(pkh)
+
+        assert refused(drop_fee)
+        assert refused(short_fee)
+        assert refused(other_dest)
+
+        # the floor applies to a swap too small for 1% to reach it
+        small = CTransaction()
+        small.nVersion = ci.txVersion()
+        small.vin.append(CTxIn(COutPoint(8, 0)))
+        small.vout.append(CTxOut(20000, ci.getScriptDest(script)))
+        tx = ci.loadTx(
+            ci.createSCLockSpendTx(
+                small.serialize_without_witness(), script, pkh, fee_rate
+            )
+        )
+        assert tx.vout[1].nValue == SERVICE_FEE_MIN
 
 
 if __name__ == "__main__":

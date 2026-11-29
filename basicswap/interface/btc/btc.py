@@ -1928,6 +1928,38 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
 
         return tx.serialize()
 
+    def swapServiceFee(self, locked_coin: int):
+        """(script, sats) of the service fee output a completed adaptor-signature swap pays
+        out of this coin's lock, or None when no fee is set for this coin.
+
+        Set in basicswap.json, and it has to be the same on both sides of a swap, as each
+        checks the other's spend against its own setting:
+
+            "swap_service_fee": {"ppm": 10000, "min_sats": 546, "dest": {"XBT": "<address>"}}
+
+        The fee is part of the transaction that pays the locked coin out, so it is paid when
+        a swap completes and not when it is refunded.
+        """
+        if self._sc is None:
+            return None
+        conf = getattr(self._sc, "settings", {}).get("swap_service_fee")
+        if not conf:
+            return None
+        address = conf.get("dest", {}).get(self.ticker_mainnet())
+        ppm: int = int(conf.get("ppm", 0))
+        if not address or ppm <= 0:
+            return None
+        ensure(ppm <= 100000, "Swap service fee above 10%")
+        value: int = max(locked_coin * ppm // 1000000, int(conf.get("min_sats", 546)))
+        return bytes(self.getDestForAddress(address)), value
+
+    def swapServiceFeeOutputMiningFee(self, fee_rate: int, service_fee) -> int:
+        """Mining fee for the bytes the service fee output adds to a lock spend."""
+        if service_fee is None:
+            return 0
+        script, value = service_fee
+        return self.feeForVSize(fee_rate, len(self.txoType()(value, script).serialize()))
+
     def createSCLockSpendTx(
         self,
         tx_lock_bytes,
@@ -1964,17 +1996,27 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
             raise ValueError("Unknown pkh_dest type")
         tx.vout.append(self.txoType()(locked_coin, script_out))
 
+        service_fee = self.swapServiceFee(locked_coin)
+        service_fee_value: int = 0
+        if service_fee is not None:
+            service_fee_script, service_fee_value = service_fee
+            tx.vout.append(self.txoType()(service_fee_value, service_fee_script))
+
         dummy_witness_stack = self.getScriptLockTxDummyWitness(script_lock)
         witness_bytes: int = self.getWitnessStackSerialisedLength(dummy_witness_stack)
         vsize: int = self.getTxVSize(tx, add_witness_bytes=witness_bytes)
         if tx_lock_refund_bytes is None:
             pay_fee: int = self.feeForVSize(tx_fee_rate, vsize)
         else:
+            # The spend pays the refund's mining fee, plus the mining fee for the service fee
+            # output the refund does not carry.
             pay_fee: int = (
                 self.getLockRefundTxFee(locked_coin, tx_lock_refund_bytes)
                 + ADAPTOR_SIG_LOCK_SPEND_FEE_BUFFER
+                + self.swapServiceFeeOutputMiningFee(tx_fee_rate, service_fee)
             )
-        tx.vout[0].nValue = locked_coin - pay_fee
+        tx.vout[0].nValue = locked_coin - pay_fee - service_fee_value
+        ensure(tx.vout[0].nValue > 0, "Swap amount too low to cover fees")
 
         fee_info["fee_paid"] = pay_fee
         fee_info["rate_used"] = tx_fee_rate
@@ -2273,7 +2315,22 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
             "Input prevout mismatch",
         )
 
-        ensure(len(tx.vout) == 1, "tx doesn't have one output")
+        # One output to the recipient, and after it the swap service fee where one is set.
+        # A spend that leaves the fee out, pays it short or pays it elsewhere is refused.
+        service_fee = self.swapServiceFee(locked_coin)
+        service_fee_value: int = 0
+        if service_fee is None:
+            ensure(len(tx.vout) == 1, "tx doesn't have one output")
+        else:
+            service_fee_script, service_fee_value = service_fee
+            ensure(len(tx.vout) == 2, "tx doesn't have a swap service fee output")
+            ensure(
+                tx.vout[1].scriptPubKey == service_fee_script,
+                "Bad swap service fee destination",
+            )
+            ensure(
+                tx.vout[1].nValue == service_fee_value, "Bad swap service fee amount"
+            )
 
         if self.isValidAddressHash(a_pkhash_f):
             expect_txo_script: bytes = self.getScriptForPubkeyHash(a_pkhash_f)
@@ -2285,7 +2342,7 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
 
         # The value of the lock tx output should already be verified, if the fee is as expected the difference will be the correct amount
         ensure(self.money_range(tx.vout[0].nValue), "Bad output value range")
-        fee_paid = locked_coin - tx.vout[0].nValue
+        fee_paid = locked_coin - tx.vout[0].nValue - service_fee_value
         ensure(fee_paid > 0, "Zero or negative fee")
 
         dummy_witness_stack = self.getScriptLockTxDummyWitness(lock_tx_script)
@@ -2308,6 +2365,7 @@ class BTCInterface(FeeValidator, Secp256k1Interface):
         expect_fee: int = (
             self.getLockRefundTxFee(locked_coin, tx_lock_refund_bytes)
             + ADAPTOR_SIG_LOCK_SPEND_FEE_BUFFER
+            + self.swapServiceFeeOutputMiningFee(feerate, service_fee)
         )
         if fee_paid != expect_fee:
             raise ValueError(f"Bad fee, expected: {expect_fee}, paid: {fee_paid}")
