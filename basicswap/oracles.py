@@ -21,6 +21,7 @@ rate_sources_ordered = (
     "coinlore.com",
     "coinpaprika.com",
     "neroswap.com",
+    "nonkyc.io",
 )
 
 rate_source_names = {
@@ -31,6 +32,7 @@ rate_source_names = {
     "coinlore.com": "CoinLore",
     "coinpaprika.com": "CoinPaprika",
     "neroswap.com": "neroswap",
+    "nonkyc.io": "NonKYC",
 }
 
 
@@ -276,6 +278,49 @@ def fetchNeroswapRates(
     return rates
 
 
+def fetchNonkycRates(
+    swap_client, coins_list, currency_to, oldest_valid_update: int
+) -> dict:
+    """USDT markets of nonkyc.io, one request per coin: the only listing some coins have.
+
+    The price is the middle of the best bid and ask when the book has both, as a thin
+    market's last trade can sit well away from where it can be traded now.
+    """
+    ensure(currency_to == Fiat.USD, "nonkyc rates are USD only")
+    headers = {"User-Agent": "Mozilla/5.0", "Connection": "close"}
+    rates = {}
+    for coin_id in coins_list:
+        symbol = getExchangeName(coin_id, "nonkyc.io")
+        if not symbol:
+            continue
+        js = json.loads(
+            swap_client.readURL(
+                f"https://api.nonkyc.io/api/v2/market/getbysymbol/{symbol}_USDT",
+                timeout=5,
+                headers=headers,
+            )
+        )
+        if js.get("isActive") is False or js.get("isPaused") is True:
+            continue
+        updated_at = _finite(js.get("updatedAt"))
+        if updated_at is not None and updated_at / 1000 < oldest_valid_update:
+            swap_client.log.debug(f"Ignoring stale nonkyc.io rate for {symbol}")
+            continue
+        bid, ask = _finite(js.get("bestBid")), _finite(js.get("bestAsk"))
+        if bid and ask and 0 < bid <= ask:
+            price = (bid + ask) / 2
+        else:
+            price = _finite(js.get("lastPrice"))
+        if not price or price <= 0:
+            continue
+        rates[coin_id] = (
+            price,
+            _finite(js.get("volumeUsdNumber")),
+            _finite(js.get("changePercentNumber")),
+        )
+    return rates
+
+
 oracle_fetchers = {
     "coingecko.com": fetchCoinGeckoRates,
     "kraken.com": fetchKrakenRates,
@@ -284,4 +329,5 @@ oracle_fetchers = {
     "coinlore.com": fetchCoinLoreRates,
     "coinpaprika.com": fetchCoinPaprikaRates,
     "neroswap.com": fetchNeroswapRates,
+    "nonkyc.io": fetchNonkycRates,
 }
