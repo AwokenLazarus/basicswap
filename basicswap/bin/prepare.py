@@ -71,6 +71,7 @@ from basicswap.interface.pivx.core import prepare_module as pivx_prepare
 from basicswap.interface.firo.core import prepare_module as firo_prepare
 from basicswap.interface.doge.core import prepare_module as doge_prepare
 from basicswap.interface.nmc.core import prepare_module as nmc_prepare
+from basicswap.interface.xbt.core import prepare_module as xbt_prepare
 from basicswap.network.nostr.prepare import prepare_module as nostr_prepare
 from basicswap.network.simplex.prepare import prepare_module as simplex_prepare
 
@@ -83,6 +84,7 @@ coin_prepare_modules = {
     "decred": dcr_prepare,
     "dogecoin": doge_prepare,
     "namecoin": nmc_prepare,
+    "xbt": xbt_prepare,
     "monero": xmr_prepare,
     "wownero": wow_prepare,
     "pivx": pivx_prepare,
@@ -114,6 +116,11 @@ known_coins = {
         nmc_prepare.version,
         nmc_prepare.version_tag,
         nmc_prepare.signers.keys(),
+    ),
+    "xbt": (
+        xbt_prepare.version,
+        xbt_prepare.version_tag,
+        xbt_prepare.signers.keys(),
     ),
     "monero": (
         xmr_prepare.version,
@@ -1727,6 +1734,7 @@ def main():
         "litecoin": ltc_prepare.getConfigSegment(prepare_ctx),
         "decred": dcr_prepare.getConfigSegment(prepare_ctx),
         "namecoin": nmc_prepare.getConfigSegment(prepare_ctx),
+        "xbt": xbt_prepare.getConfigSegment(prepare_ctx),
         "monero": xmr_prepare.getConfigSegment(prepare_ctx),
         "wownero": wow_prepare.getConfigSegment(prepare_ctx),
         "pivx": pivx_prepare.getConfigSegment(prepare_ctx),

@@ -19,6 +19,7 @@ from basicswap.interface.pivx.chainparams import params as pivx_params
 from basicswap.interface.dash.chainparams import params as dash_params
 from basicswap.interface.firo.chainparams import params as firo_params
 from basicswap.interface.bch.chainparams import params as bch_params
+from basicswap.interface.xbt.chainparams import params as xbt_params
 
 
 class Coins(IntEnum):
@@ -40,6 +41,8 @@ class Coins(IntEnum):
     # ZANO = 16
     BCH = 17
     DOGE = 18
+    # Ids below 1000 are left to upstream.
+    XBT = 9616
 
 
 class Fiat(IntEnum):
@@ -71,6 +74,7 @@ chainparams = {
     Coins.FIRO: firo_params,
     Coins.BCH: bch_params,
     Coins.DOGE: doge_params,
+    Coins.XBT: xbt_params,
 }
 
 name_map = {}

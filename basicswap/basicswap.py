@@ -1326,6 +1326,10 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
             from .interface.nmc.nmc import NMCInterface
 
             return NMCInterface(self.coin_clients[coin], self.chain, self)
+        elif coin == Coins.XBT:
+            from .interface.xbt.xbt import XBTInterface
+
+            return XBTInterface(self.coin_clients[coin], self.chain, self)
         elif coin == Coins.XMR:
             from .interface.xmr.xmr import XMRInterface
 
@@ -1375,6 +1379,9 @@ class BasicSwap(BaseApp, BSXNetwork, UIApp):
                 "bitcoincash",
             ):
                 pidfilename += "d"
+            elif cc["name"] == "xbt":
+                # Bitcoin Knots names its pid file after itself, whatever the binary is called.
+                pidfilename = "bitcoind"
 
             pidfilepath = os.path.join(
                 self.getChainDatadirPath(coin), pidfilename + ".pid"
